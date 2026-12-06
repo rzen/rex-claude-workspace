@@ -1,0 +1,14 @@
+# Two claudes, Main beside Scratch
+#
+# See share/layouts/watch-main-scratch-shell.layout for the format.
+#
+#   +-------------+-------------+
+#   |             |             |
+#   | <name> Main | <name>      |
+#   |  (claude)   | Scratch     |
+#   |             |  (claude)   |
+#   +-------------+-------------+
+#
+# role     kind     placement
+Main       claude
+Scratch    claude   right Main 50

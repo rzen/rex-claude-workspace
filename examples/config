@@ -1,0 +1,45 @@
+# rex-claude-workspace config — sourced by zsh (plain assignments) from
+# ${XDG_CONFIG_HOME:-$HOME/.config}/rex-claude-workspace/config by rproj,
+# rstart and rstop. Uncomment and edit what you want to change; the values
+# shown are the defaults. The `: ${VAR:=value}` form keeps an environment
+# variable that is already set in charge (env > this file > default).
+
+# The projects file rproj edits and rstart builds from: one project per line,
+# `on|off <name> = <cwd>` (rproj, rstart, rstop and rtab read it). A project can also be
+# a group of tabs: see examples/projects and docs/projects-file.md. Each project is its own Rex session.
+# : ${RCW_PROJECTS_FILE:=${XDG_CONFIG_HOME:-$HOME/.config}/rex-claude-workspace/projects}
+
+# The projects root: the one folder where your projects live. A project created
+# by name alone, `rproj --create blog` or New Project with just a name, gets
+# <projects root>/blog (the first existing folder of that name is used, else the
+# folder is created, after you confirm). There is no default: unset, a project
+# created by name alone is refused unless a folder of that name already exists
+# in one of RCW_PROJECT_DIRS below, and you give a path instead. (Not to be
+# confused with a project's own root, the `= <dir>` of a project of tabs.)
+# RCW_PROJECTS_ROOT=~/code
+
+# Further places where an EXISTING folder named like the project is looked for
+# after the projects root: <dir>/<name>. A zsh array, so a plain assignment (an
+# array cannot come from the environment anyway).
+# RCW_PROJECT_DIRS=(~/work ~/old-projects)
+
+# The default layout: which panes a tab's window is built from, the name of a
+# `<name>.layout` file. Four ship in share/layouts/ (`rproj --layouts` lists them):
+# main-shell (one claude over a shell), over-under and side-by-side (two
+# claudes, stacked or next to each other) and watch-main-scratch-shell (three
+# claudes side by side and a shell). Your own go in
+# ${XDG_CONFIG_HOME:-$HOME/.config}/rex-claude-workspace/layouts/<name>.layout
+# (one of yours with the name of a shipped layout wins). A project or a tab can
+# pick another in the projects file with `[name]`, or `rproj --layout`.
+# : ${RCW_LAYOUT:=main-shell}
+
+# Extra arguments for every claude pane, after the session name. A zsh array.
+# RCW_CLAUDE_ARGS=(--rc)
+# (Rex resumes a pane started with --rc only after two lines in its config: see
+# docs/rex.md, "What Rex does on its own".)
+
+# Extra arguments for the claude panes of one role of a layout, after
+# the ones above: pairs of a role and its arguments (split on spaces). This
+# starts every Watch pane on Sonnet, on first start and on every resume; a
+# model picked with /model inside the pane lasts until the pane next starts.
+# RCW_ROLE_ARGS=(Watch "--model sonnet")

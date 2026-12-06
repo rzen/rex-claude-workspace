@@ -1,0 +1,1003 @@
+#!/bin/zsh
+# rproj [<project>...|--list [<project>]|--create <name> [path [claude name]]|--add-tab <project> <tab> <path> [claude name]|--claude-name <project> [<tab>] <claude name>|--reconfigure <project> [<tab>]|--remove <project>|--version|--help]:
+# toggle projects on/off — each project is its own Rex session, labelled with
+# the project's name. Closing a project kills its session; opening one creates
+# the session, with a template window built in it for each of the project's
+# tabs (one for a project written as a single line, several for a project
+# written as a group, see below). A project is still opened and closed as a
+# whole, but it remembers which of its tabs were open: each tab of a group has
+# its own on/off state in the projects file, and opening builds only the tabs
+# that are on (every tab's claudes are live processes, about 250 MB each, see
+# docs/session-per-project.md). `rtab` turns single tabs on and off. Any number of
+# projects can be named at once; each name resolves exactly, else
+# case-insensitively, else by unique case-insensitive prefix, and every one of
+# them is resolved before anything is toggled, so a typo in the third name does
+# not leave the first two toggled. Names repeated in one call toggle once.
+# With --list (-l), or no argument at all, lists the projects file's projects and
+# which of them are open (a session with exactly that label exists), a project of
+# several tabs with its tab count in a note ("(14 tabs)", "(2 of 3 tabs)" when some
+# are off, by the file's marks). Sessions the file does
+# not define are not ours and are not listed. Works when Rex has no sessions too:
+# everything is off. With a project named, --list prints that project's tabs
+# instead, one per line, for scripts: <tab>, <Claude name>, <cwd>, on|off,
+# <layout>, separated by tabs (a single-line project has one line whose tab field is its
+# Claude name, always on). The state is the file's mark. --list never writes
+# anything.
+# With --create (-c), appends a new single-line project (one only) to the projects
+# file and opens it. Its folder is chosen by _rcw_resolve_dir (libexec/lib/rcw.zsh):
+# no folder given means the project's name as a simple name; a simple name (no /,
+# not starting with ~ or .) is the first existing <projects root>/<name>, then
+# <dir>/<name> for each of RCW_PROJECT_DIRS, else <projects root>/<name>, to be
+# created, and with no RCW_PROJECTS_ROOT set (there is no default) it is refused;
+# anything else is a path (~, full, or relative to the current directory), created
+# if it is missing. The current directory is never a fallback. Nothing is written
+# or created before a go-ahead: with --plan the plan (key, TAB, value lines:
+# action, name, directory, folder exists|new, found projects-root|project-dirs|
+# project-root|given, layout, Claude name, warning) is printed and that is all;
+# otherwise on a terminal the plan is shown and `Create project <name>? [y/N]`
+# asked; --yes (-y) skips the question; with no terminal and no --yes it goes on
+# only for a folder that exists and was given as a path, and else refuses (see
+# usage). A folder that is already another project's or tab's is a warning in the
+# plan; the same Claude name in the same folder is refused as always. A second
+# argument that is empty, so a Claude name can be given without a folder, means
+# the default. A third argument gives the new project a Claude name, written as
+# the line's parenthesised name. `--` ends the options (of --create and
+# --add-tab): everything after it is a name or a path, even one that starts with
+# -; any other word starting with - is refused as an unknown option. With no
+# projects file yet, --create and --add-tab create it (and its folder) when they
+# write the project, never with --plan; an empty file is fine for them too. A
+# folder the projects file could not hold as written is refused before anything
+# is done: one with a line break, one starting or ending with whitespace (the
+# file trims it), and for --create one ending in ':' (the line would read as a
+# group's header).
+# With --add-tab (-a), adds a tab to a project of tabs: a line under its last
+# tab, indented like it. A project of that name (exactly, or without regard to
+# case, never by prefix) that is a single-line project is refused, with how to
+# turn it into a group by hand; no project of that name creates one, `off`, with
+# this as its first tab; the new tab is on (its line says `on`). If the project
+# is open, the tab's window is built in its session now, last. Tab names are unique within a project (without regard
+# to case); a Claude name defaults to "<project> <tab>".
+# A tab's template window is built from its layout: a small pane template file
+# `<name>.layout` of lines "role kind placement" (see share/layouts/ and, for
+# your own, <config dir>/layouts/; a file of yours with a shipped name wins). The
+# layout is the tab's own `[name]` in the projects file, else its project's, else
+# the default (RCW_LAYOUT, shipped main-shell: one claude over a shell). An unknown
+# layout or an invalid file refuses to open or rebuild the project, listing the
+# layouts, before anything is built or closed.
+# --layouts lists the layouts: name, description (the file's first comment line)
+# and path, tab-separated when piped, the default first (aligned, with a * on it,
+# in a terminal). --layout <project> [<tab>] <layout> writes the `[layout]`
+# marker after the name (and the `(Claude name)`) of the project's line or
+# header, or of one tab's line; `-` removes it. An open project keeps its windows
+# until `rproj -r` (or a reopen).
+# With --root <project> prints the root of a project of tabs (its header's
+# `= <dir>`; a one-line project's cwd is its root), and with a directory sets it
+# (`-` removes it). The header and the paths of the tabs that need it are
+# rewritten and nothing else, and every tab keeps the directory it has: a path
+# under the new root is written relative to it, a relative path that is not under
+# it (or any, when the root goes) in full. This is the safe way: Claude finds a
+# conversation by directory, so a tab whose directory moved would lose it.
+# In a group with a root a tab's path is `.` (the root), a path under it, or a full
+# or ~ path; with --add-tab the path may be left out then (the tab is the root,
+# written `.`), and one given is resolved as usual (against the current directory)
+# and written relative to the root when it lies under it. A new project made by
+# --add-tab gets the path as its root, and the tab `.`.
+# With --reconfigure (-r), rebuilds an open project's template windows from the
+# tabs' layouts, all the tabs that are on or the one tab named (a tab marked
+# on whose window was closed by hand is built again; a tab named that is off is
+# built and marked on). Each tab's window (labelled
+# with its tab name, or with the Claude name for a single-line project) is
+# closed and a fresh one is built at the tab's position (after the windows of the
+# tabs before it); a tab the session lacks is just built. Any other window in
+# the session is the user's own and is left exactly as it is. The window this
+# shell sits in is not rebuilt, since closing it would take the shell along: it
+# says what to run from elsewhere and does the rest. There is no per-project
+# shape stored in the file (every opening reads the layouts), so for a closed
+# project there is nothing to do. A tab's old window is closed before its new
+# one is built (the new claude panes would refuse to start while the old ones
+# run), so a failed rebuild cannot keep the old one; the windows are filled side
+# by side, and a window that fails is closed (it is half-built) while every
+# window that was filled stays. It says which tabs are now missing, and the
+# `rproj -r <project> <tab>` that builds each again.
+# With --claude-name (-n), changes the Claude name of a single-line project, or
+# of one tab of a project of tabs ("rproj -n <project> <tab> <name>"): the
+# conversations and panes are named after it ("Acme Main"), so a new one
+# means the old conversations must be retitled or the next opening would start
+# fresh ones. Every transcript in the tab's cwd under ~/.claude/projects/<cwd
+# slug>/ (or $RCW_CLAUDE_PROJECTS) whose last custom-title record is
+# "<old Claude name> <Role>" (Role: one word; the same rule the helper resumes
+# by) gets two records appended, a
+# custom-title and an agent-name "<new> <Role>"; transcripts are only ever
+# appended to. The line in the projects file takes the new name first (no
+# parentheses when it equals the default: the project name, or for a tab
+# "<project> <tab>"), and the transcripts are retitled after; when retitling
+# then fails it says so, and that `rproj -n` back to the old name undoes it.
+# Refused, changing nothing, when the project is open (close
+# it first: its claude panes hold transcripts open), when any running claude
+# process holds one of those conversations (a `claude` in pgrep output that
+# mentions the transcript's session id), or when the tab's cwd already has that
+# Claude name elsewhere in the file.
+# With --remove (-x), removes a project (its line, or its header and all its tab
+# lines) from the projects file and kills its session if it is open; its claude
+# sessions stay on disk, so a later --create of the same name resumes them. The
+# file's last project is kept. There is no command to remove one tab: delete its
+# line and close its window in Rex (rtab turns one off without removing it).
+# --version (-V) prints the version (see VERSION).
+# --help (-h) prints usage.
+#
+# Settings come from ${XDG_CONFIG_HOME:-$HOME/.config}/rex-claude-workspace/config
+# (see examples/config and libexec/lib/rcw.zsh): RCW_PROJECTS_FILE, RCW_PROJECT_DIRS,
+# RCW_LAYOUT, RCW_CLAUDE_ARGS (and the test hooks RCW_HELPER and
+# RCW_CLAUDE_PROJECTS).
+#
+# The projects file stays the single source of truth. A project is one line,
+#   on  System = ~
+#   off notes = ~/notes
+#   on  blog (My Blog) = ~/code/blog
+# state, name (up to the first " = "), cwd; or a header and, indented under it,
+# one line per tab:
+#   on  Acme:
+#         on  Home = ~/code/acme/acme-home
+#         off Website (acme.example) = ~/code/acme/acme-site
+# A tab line may start with a state word, on or off: the tab is built when the
+# project opens only if it is on. A tab line without one is on (files written
+# before tabs had a state keep working); the tools add the word to a tab's line
+# the first time they have to write its state, and change nothing else in the
+# file. A tab cannot be named on or off. A group with no tab on cannot be
+# opened (the message says how to fix it). A group runs until the next line that starts in column 0 and is not a comment
+# or blank; a comment or blank line (indented or not) does not end it and is kept
+# where it is, wherever it sits, when the file is rewritten (a tab added later
+# goes right after the group's last tab line, ahead of any comment that follows).
+# The optional parenthesised name after a project's or a tab's name is what its
+# Claude conversations are called ("My Blog Main" instead of "blog Main"; the
+# default for a tab is "<project> <tab>", so Home above runs "Acme Home Main"),
+# and the panes are labelled the same. The window is labelled with the Claude name
+# for a single-line project, and with the tab name ("Home") for a tab of a group,
+# the session already carrying the project's. Only the Rex session keeps the
+# project name. Edit it into the file by hand; every rewrite keeps it, and
+# --list shows it after the project name. No (cwd, Claude name) pair may appear
+# twice in the file, since two panes would fight over one conversation; that,
+# a header without tabs, an indented line outside a group and a repeated tab
+# name are errors, reported with their lines, and nothing runs until they are
+# fixed. File order is also the order rproj keeps open
+# project sessions in, and the order of a project's tabs in its session. Toggling off marks the project `off` in the file BEFORE
+# killing its session (the session may be this shell's), and puts the mark
+# back when the kill fails; toggling on marks it `on` once the session is
+# built, never before, so a project that failed to open is not left marked on
+# (rstart rebuilds the same set after a stop). Closing never turns a tab off by itself. --list marks a project whose open state disagrees
+# with the file (e.g. its session killed behind rproj's back) with what the next
+# rstart will do; one toggle resyncs it.
+# A Rex session can be addressed from anywhere, so rproj works from any
+# terminal, in or out of the project's session. It always passes the session's
+# full ID: the label is resolved once from `rex ls`, and a label carried by two
+# sessions is an error for that project (rproj says so and changes nothing).
+# Opening creates the session with its first tab's window, adds the other
+# tabs' windows in file order, and fills all the windows with their panes at
+# the same time (a 14-tab project opens in about 6 to 13 seconds, started
+# claudes not counted; see _rcw_fill_windows), and moves the new session before
+# the first open project that follows it in the file (`rex session move`), so
+# open projects stay in file order; sessions that are not projects in the file
+# are never moved. The verdict line is "rproj: opened <project>", with
+# " (14 tabs)" after it for a project of tabs, " (2 of 3 tabs)" when some are off. Only when exactly
+# one project was named and opened is it then shown in the Rex app (best
+# effort, see _rcw_show in libexec/lib/rcw.zsh).
+# Tab state. The marks in the file are the only record of which tabs a project
+# opens with, and only an explicit toggle changes one: rtab (the Toggle Tab
+# palette action runs it), rproj --add-tab (the new tab is on) and rproj -r
+# <project> <tab> on a tab that is off. Closing a project marks the project off
+# and never touches its tabs' marks; closing a tab with Rex's own close button
+# changes nothing in the file, so the tab comes back when the project is next
+# opened or rebuilt.
+# Closing kills the session: every window in it, the user's extra windows
+# included, and every program in them. The claude panes are named sessions (see
+# libexec/claude_create_or_resume) and resume where they left off when reopened —
+# Scratch included; only the shell panes' scrollback and the extra windows are
+# gone. Toggling off the project you are sitting in works, and takes the shell
+# you typed into with it — in a batch it is always toggled last, so the rest of
+# the batch has happened by then.
+
+_rcw_root=${0:A:h:h}
+_rcw_prog=rproj
+. $_rcw_root/libexec/lib/rcw.zsh
+
+# The projects file is rewritten by awk, line by line (see _rcw_rewrite and
+# _rcw_awk_common in libexec/lib/rcw.zsh: lock, temporary file, rename), so every
+# line an edit does not concern stays exactly as written.
+
+# _rproj_mark on|off <project>: persist a project's toggle state by rewriting
+# the state word of its line (or header) in the projects file. Idempotent; fails
+# when the project is not in the file.
+_rproj_mark() {
+  RPROJ_NAME=$2 RPROJ_MODE=$1 _rcw_rewrite "could not mark $2 $1 in $RCW_PROJECTS_FILE" '
+    BEGIN { name = ENVIRON["RPROJ_NAME"]; mode = ENVIRON["RPROJ_MODE"] }
+    { classify($0) }
+    !done && (kind == "single" || kind == "head") && pname == name {
+      done = 1; print sprintf("%-3s %s", mode, rest); next
+    }
+    { print }
+    END { exit done ? 0 : 3 }'
+}
+
+# _rproj_setclaude <project> [<tab>] <claude name>: rewrite the Claude name in
+# a project's line: `<name> (<claude name>)`, or just `<name>` when it equals
+# the default (the project name for a single-line project; for a tab of a
+# group, "<project> <tab>"). With a tab, it is that tab's line in the group
+# that changes. State (a tab's state word too), the `[layout]` marker, spacing,
+# indentation and cwd stay as written.
+_rproj_setclaude() {
+  local proj=$1 tab= cl=$2 def=$1
+  if (( $# == 3 )); then tab=$2 cl=$3 def="$1 $2"; fi
+  RPROJ_NAME=$proj RPROJ_TAB=$tab RPROJ_CLAUDE=$cl RPROJ_DEFAULT=$def \
+    _rcw_rewrite "could not change the Claude name of $proj${tab:+ $tab} in $RCW_PROJECTS_FILE" '
+    BEGIN { name = ENVIRON["RPROJ_NAME"]; tab = ENVIRON["RPROJ_TAB"]; cl = ENVIRON["RPROJ_CLAUDE"]; def = ENVIRON["RPROJ_DEFAULT"] }
+    { classify($0) }
+    !done && ((tab == "" && kind == "single" && pname == name) || (tab != "" && kind == "member" && pname == name && tname == tab)) {
+      done = 1
+      if (kind == "single") { match($0, /^(on|off)[ \t]+/); pfx = substr($0, 1, RLENGTH); r = substr($0, RLENGTH + 1) }
+      else { pfx = tlead; r = tbody }
+      i = index(r, " = ")
+      print pfx (kind == "single" ? pname : tname) (cl == def ? "" : " (" cl ")") (lay == "" ? "" : " [" lay "]") substr(r, i); next
+    }
+    { print }
+    END { exit done ? 0 : 3 }'
+}
+
+# _rproj_remove <project>: drop the project's line, or its header and every tab
+# line of its group, from the projects file. Comments and blank lines stay.
+_rproj_remove() {
+  RPROJ_NAME=$1 _rcw_rewrite "could not remove $1 from $RCW_PROJECTS_FILE" '
+    BEGIN { name = ENVIRON["RPROJ_NAME"] }
+    { classify($0) }
+    pname == name && (kind == "single" || kind == "head") { done = 1; next }
+    pname == name && kind == "member" { next }
+    { print }
+    END { exit done ? 0 : 3 }'
+}
+
+# _rproj_addtab <project> <line>: insert the tab line (already formatted) right
+# after the project's last tab line, so comments and blank lines after the
+# group stay after it.
+_rproj_addtab() {
+  RPROJ_NAME=$1 RPROJ_LINE=$2 _rcw_rewrite "could not add a tab to $1 in $RCW_PROJECTS_FILE" '
+    BEGIN { name = ENVIRON["RPROJ_NAME"] }
+    { L[NR] = $0; classify($0); if (kind == "member" && pname == name) last = NR }
+    END {
+      if (!last) exit 3
+      for (i = 1; i <= NR; i++) { print L[i]; if (i == last) print ENVIRON["RPROJ_LINE"] }
+    }'
+}
+
+# _rproj_retitle check|apply <cwd> <old> <new>: find the project's transcripts
+# (see --claude-name above): those whose LAST custom-title record is "<old>
+# <Role>" (the title Claude Code and claude_create_or_resume go by; an older
+# record of that title in a transcript since renamed to something else does
+# not count). Refuses, before writing anything, when a running claude holds one
+# of them: prints that to stderr and returns 3. `check` stops there and prints
+# how many there are; `apply` appends the new title to each and prints how many
+# it retitled (a failure part-way says which were done, and returns 4). The
+# transcript format is Claude Code's own and undocumented, as
+# claude_create_or_resume says; only appended to here.
+_rproj_retitle() {
+  RCW_CLAUDE_PROJECTS=$RCW_CLAUDE_PROJECTS python3 - "$@" <<'PY'
+import glob, json, os, re, subprocess, sys
+mode, cwd, old, new = sys.argv[1:5]
+# Claude Code files transcripts under the physical path (symlinks resolved);
+# the projects file keeps a symlinked folder as written: look under both
+slugs = dict.fromkeys(re.sub(r"[^A-Za-z0-9]", "-", d) for d in (os.path.realpath(cwd), cwd))
+rx = re.compile(re.escape(old) + r" (\S+)$")
+todo = []
+for f in sorted(f for slug in slugs for f in glob.glob(os.path.join(os.environ["RCW_CLAUDE_PROJECTS"], slug, "*.jsonl"))):
+    last = None
+    with open(f, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if '"type":"custom-title"' in line:
+                try: t = json.loads(line).get("customTitle") or ""
+                except ValueError: continue
+                last = t                       # the last title record wins
+    m = rx.match(last) if last is not None else None
+    if m:
+        todo.append((f, os.path.basename(f)[:-6], m.group(1)))
+procs = subprocess.run(["pgrep", "-fl", "claude"], capture_output=True, text=True).stdout
+for f, sid, role in todo:
+    if sid in procs:
+        print(f"rproj: a running claude holds conversation {sid}; end it first", file=sys.stderr)
+        sys.exit(3)
+if mode == "check":
+    print(len(todo)); sys.exit(0)
+done = 0
+try:
+    for f, sid, role in todo:
+        with open(f, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(f) - 1))
+            nl = fh.read(1) in (b"\n", b"")
+        title = f"{new} {role}"
+        with open(f, "a", encoding="utf-8") as fh:
+            fh.write(("" if nl else "\n")
+                     + json.dumps({"type": "custom-title", "customTitle": title, "sessionId": sid}, separators=(",", ":")) + "\n"
+                     + json.dumps({"type": "agent-name", "agentName": title, "sessionId": sid}, separators=(",", ":")) + "\n")
+        done += 1
+except OSError as e:
+    print(f"rproj: retitled {done} of {len(todo)} conversations, then failed on {f}: {e}", file=sys.stderr)
+    sys.exit(4)
+print(len(todo))
+PY
+}
+
+# _rproj_dup <project>: say that two sessions carry the project's label. Reads
+# rproj's open_dup.
+_rproj_dup() {
+  print -ru2 "rproj: $open_dup[$1] Rex sessions are labelled '$1'; rename or kill all but one, then try again"
+}
+
+# _rproj_toggle <project>: kill the project's session if it is open, else open
+# it. Rescans first, so each project of a batch sees the sessions as the
+# previous one left them. Reads rproj's `defined` and the tab arrays;
+# sets opened_sid (rproj's) to the new session's ID when it opened one.
+_rproj_toggle() {
+  local want=$1
+  opened_sid=
+  _rcw_scan_sessions || return 1
+  if [[ -n $open_dup[$want] ]]; then
+    _rproj_dup "$want"
+    return 1
+  fi
+
+  if [[ -n $open_id[$want] ]]; then
+    # mark the project off, and only then kill: killing the session you sit in
+    # kills this shell. A kill that fails puts the mark back as it was. The tab
+    # marks are not touched: closing a project never turns its tabs off.
+    _rproj_mark off "$want" || return 1
+    if ! rex kill $open_id[$want] >/dev/null; then
+      _rproj_mark $infile[$want] "$want" ||
+        print -ru2 "rproj: and could not put back the mark of $want: $RCW_PROJECTS_FILE says off while its session is open (rproj -l shows it; toggling it again resyncs)"
+      print -ru2 "rproj: could not close $want (rex kill failed)"
+      return 1
+    fi
+    print -r -- "rproj: closed $want"
+    return 0
+  fi
+
+  # open, and only then mark on: a project that failed to open (its folder gone,
+  # say) must not stay marked on, or every rstart would fail on it
+  _rcw_check_on_tab "$want" || return 1
+  _rcw_check_project_layouts "$want" || return 1
+  opened_sid=$(_rcw_open "$want") || { opened_sid=; return 1 }
+  if ! _rproj_mark on "$want"; then
+    print -ru2 "rproj: opened $want, but could not mark it on in $RCW_PROJECTS_FILE: the next rstart will not open it (toggling it twice resyncs)"
+    return 1
+  fi
+  print -r -- "rproj: $(_rcw_opened_msg "$want")"
+}
+
+# _rproj_plan_print <plan lines...> and _rproj_go <question>: how --create and
+# --add-tab say what they are about to do and get the go-ahead. A plan is lines
+# of "<key><TAB><value>" (action, name, directory, folder = exists|new, found =
+# projects-root|project-dirs|project-root|given, layout, claude, warning...).
+# With --plan the plan is printed as is, for scripts, and nothing else happens.
+# Otherwise the go-ahead is: --yes; or a yes to the question, when stdin and
+# stdout are a terminal (the plan is shown first, in human form); or, with no
+# terminal and no --yes, only when the folder exists and was given as a path
+# (never when the tool would create a folder, or picked it by looking for a
+# name): else it refuses and says to pass --yes. The caller's `planonly` and
+# `yes` say which flags were given; _rproj_go returns 1 when not to go ahead.
+_rproj_plan_print() {
+  local line
+  if (( planonly )); then
+    print -rl -- "$@"
+  else
+    for line in "$@"; do
+      printf '  %-10s %s\n' "${line%%$'\t'*}" "${line#*$'\t'}"
+    done
+  fi
+}
+_rproj_go() {
+  local ans
+  (( yes )) && return 0
+  if [[ -t 0 && -t 1 ]]; then
+    _rproj_plan_print "${plan[@]}"
+    read -q "ans?$1 [y/N] "
+    print
+    [[ $ans == y ]] && return 0
+    print -r -- "rproj: not created; nothing was changed"
+    return 1
+  fi
+  if [[ $r_state == exists && $r_how == (given|project-root) ]]; then
+    return 0
+  fi
+  print -ru2 "rproj: no terminal to ask on, and ${${${r_state:#exists}:+the folder $r_dir would be created}:-the folder $r_dir was found by looking for a name, not given as a path}; look at it with --plan and run again with --yes to go ahead"
+  return 1
+}
+# _rproj_dir_warnings <dir>: fill the caller's `warns` with a line for every
+# project or tab that already has this folder.
+_rproj_dir_warnings() {
+  local k
+  warns=()
+  for k in ${(ok)tabcwd}; do
+    [[ $tabcwd[$k] == $1 ]] || continue
+    warns+=("this folder is also the folder of ${k%:*}${multi[${k%:*}]:+ $tabname[$k]}")
+  done
+}
+
+_rproj_usage() {
+  cat <<EOF
+usage: rproj                                             list projects and their state
+       rproj -l|--list [<project>]                       list projects; with one, its tabs: <tab>, <Claude name>, <cwd>, on|off, <layout>, tab-separated
+       rproj <project>...                                toggle: kill its session if open, else open one
+       rproj -c|--create [--layout <layout>] [--plan] [-y|--yes] [--] <name> [<folder name>|<path> [<claude name>]]
+                                                        append a single-tab project to the projects file and open it, after saying
+                                                        what it will do and asking (see below)
+       rproj -a|--add-tab [--layout <layout>] [--plan] [-y|--yes] [--] <project> <tab> [<folder name>|<path> [<claude name>]]
+                                                        add a tab (on) to a project of tabs (a new project, off, if there is none; its
+                                                        root is the folder); built now if it is open. The folder may be left out when
+                                                        the project has a root: the tab is then the root itself
+       rproj --projects-root                             print the projects root (RCW_PROJECTS_ROOT; nothing when it is not set)
+       rproj --root <project> [<dir>|-]                  print a project of tabs' root; with a directory set it (- removes it); tabs keep their directories
+       rproj --layouts                                   list the layouts (name, description, file), the default first
+       rproj --layout <project> [<tab>] <layout>|-       use that layout for the project, or one tab of it (- goes back to inheriting); rproj -r applies it
+       rproj -n|--claude-name <project> <claude name>    rename its Claude conversations; the project must be closed
+       rproj -n|--claude-name <project> <tab> <claude name>   (the same for one tab of a project of tabs)
+       rproj -r|--reconfigure <project> [<tab>]          rebuild an open project's template windows (one tab, or all that are on) from their layouts;
+                                                        a tab that is off is built and turned on when named
+       (rtab turns a tab of a project on or off)
+       rproj -x|--remove <project>                       remove a project (all its tabs) from the projects file; kill its session if open
+       rproj -V|--version
+       rproj -h|--help
+
+session   one Rex session per project, labelled with the project's name; one window per tab that is on
+layouts   "<Claude name> <Role>" panes, one per line of a layout file (claude panes are named sessions)
+          default $(_rcw_default_layout)  (RCW_LAYOUT overrides; yours go in ${_rcw_cfg/#$HOME/~}/layouts/<name>.layout)
+projects  names resolve exactly, else case-insensitively, else by unique prefix
+file      $RCW_PROJECTS_FILE  (RCW_PROJECTS_FILE overrides)
+folders   projects root: ${$(_rcw_projects_root 2>/dev/null || print -r -- "$RCW_PROJECTS_ROOT, not a full path, so refused"):-(none)}  (RCW_PROJECTS_ROOT; none unless set)
+          other places to look for an existing folder: ${RCW_PROJECT_DIRS:-(none)}  (RCW_PROJECT_DIRS)
+creating  --create and --add-tab pick the folder as follows, and create nothing until you say yes: no folder given is the
+          project's name; a simple name (no /, not starting with ~ or .) is the first existing <projects root>/<name>, then
+          <dir>/<name> in RCW_PROJECT_DIRS, else <projects root>/<name> to be created (no projects root: refused); anything
+          else is a path (~, full, or relative to the current directory), created if missing. The current directory is never
+          used by itself. The options may come anywhere; after -- every word is a name or path, even one starting with -.
+          --plan prints what it would do (key, TAB, value lines) and changes nothing. On a terminal it shows
+          the plan and asks; --yes skips the question. With no terminal and no --yes it goes ahead only for a folder that
+          exists and was given as a path (a project's root counts); otherwise it refuses and says to use --yes.
+claude    $RCW_CLAUDE_PROJECTS  (RCW_CLAUDE_PROJECTS overrides: the transcripts --claude-name retitles)
+EOF
+}
+
+rproj() {
+  setopt extended_glob
+
+  [[ $1 == (-h|--help) ]] && { _rproj_usage; return 0 }
+
+  [[ $1 == (-V|--version) ]] && { rcw_version $_rcw_root; return 0 }
+
+  _rcw_need || return 1
+
+  if [[ $1 == --projects-root ]]; then
+    (( $# == 1 )) || { print -ru2 "rproj: usage: rproj --projects-root"; return 1 }
+    _rcw_projects_root || return 1
+    return 0
+  fi
+
+  if [[ $1 == --layouts ]]; then
+    (( $# == 1 )) || { print -ru2 "rproj: usage: rproj --layouts"; return 1 }
+    local n def
+    _rcw_layouts_scan
+    def=$(_rcw_default_layout)
+    [[ -n $_rcw_lay_path[$def] ]] || print -ru2 "rproj: the default layout '$def' does not exist (RCW_LAYOUT)"
+    for n in $_rcw_lay_names; do
+      if [[ -t 1 ]]; then
+        printf '%s %-26s %s\n' "${${n:#$def}:+ }${${(M)n:#$def}:+*}" "$n" "$_rcw_lay_desc[$n]"
+        printf '    %s\n' "${_rcw_lay_path[$n]/#$HOME/~}"
+      else
+        printf '%s\t%s\t%s\n' "$n" "$_rcw_lay_desc[$n]" "$_rcw_lay_path[$n]"
+      fi
+    done
+    [[ -t 1 ]] && print -r -- "  * is the default (RCW_LAYOUT); yours go in ${_rcw_cfg/#$HOME/~}/layouts/"
+    return 0
+  fi
+
+  # project names the file defines, in file order, with their persistent state
+  # and their tabs (see _rcw_load_projects for the arrays)
+  local -a defined
+  local -A infile multi ntabs tabname tablabel tabcwd tabclaude tabline tabstate projroot projlayout tablayout tabpath
+  local state name
+  if [[ ! -e $RCW_PROJECTS_FILE && $1 == (-c|--create|-a|--add-tab) ]]; then
+    # no projects file yet: the first project written creates it (and its
+    # folder); --plan writes nothing, so it creates nothing either
+    defined=()
+  else
+    _rcw_load_projects || return 1
+    # --create and --add-tab add a project, so an empty file is fine for them
+    (( $#defined )) || [[ $1 == (-c|--create|-a|--add-tab) ]] || { print -ru2 "rproj: no projects defined in $RCW_PROJECTS_FILE"; return 1 }
+  fi
+
+  # the open projects (name -> session ID, ambiguous labels, Rex's order), and
+  # the session and window this shell sits in; active_project is the project
+  # whose session that is, if any
+  local caller_sid caller_win active_project opened_sid
+  local -a open_order caller
+  local -A open_id open_dup
+  _rcw_scan_sessions || return 1
+  caller=($(_rcw_caller))
+  caller_sid=$caller[1] caller_win=$caller[2]
+  [[ -n $caller_sid ]] && active_project=${(k)open_id[(re)$caller_sid]}
+
+  local t label note
+  local -i i
+  if [[ $1 == (-l|--list) && -n $2 ]]; then
+    # one project's tabs, for scripts: <tab> TAB <Claude name> TAB <cwd> TAB
+    # on|off (the file's mark) TAB the layout the tab gets; nothing is written.
+    (( $# == 2 )) || { print -ru2 "rproj: usage: rproj --list [<project>]"; return 1 }
+    local want
+    want=$(_rcw_resolve_project "$2") || return 1
+    for (( i = 1; i <= $ntabs[$want]; i++ )); do
+      _rcw_layout_of "${want}:${i}"
+      printf '%s\t%s\t%s\t%s\t%s\n' "$tabname[${want}:${i}]" "$tabclaude[${want}:${i}]" "$tabcwd[${want}:${i}]" "$tabstate[${want}:${i}]" "$REPLY"
+    done
+    return 0
+  fi
+  if (( $# == 0 )) || [[ $1 == (-l|--list) ]]; then
+    for t in $defined; do
+      state=${${open_id[$t]:+on}:-off}
+      label=$t
+      note=
+      if [[ -n $multi[$t] ]]; then
+        local -a ons
+        ons=($(_rcw_on_tabs $t))
+        note=$(_rcw_tabs_phrase $t $#ons)
+      else
+        [[ $tabclaude[${t}:1] == $t ]] || label="$t ($tabclaude[${t}:1])"
+      fi
+      if [[ -n $open_dup[$t] ]]; then
+        note=${note:+$note; }"$open_dup[$t] sessions carry this label; rproj will not touch it"
+      elif [[ $state != $infile[$t] ]]; then
+        note=${note:+$note; }"$infile[$t] at next start"
+      fi
+      printf '  %-3s %s%s\n' "$state" "$label" "${note:+  ($note)}"
+    done
+    return 0
+  fi
+
+  if [[ $1 == (-c|--create) ]]; then
+    shift
+    local layout= planonly=0 yes=0
+    local -a args plan warns
+    while (( $# )); do
+      case $1 in
+        --layout) (( $# >= 2 )) || { print -ru2 "rproj: --layout needs a layout name"; return 1 }
+                  layout=$2; shift 2 ;;
+        --plan) planonly=1; shift ;;
+        -y|--yes) yes=1; shift ;;
+        --) shift; args+=("$@"); break ;;
+        -?*) print -ru2 "rproj: unknown option $1 (put -- before a name or path that starts with -)"; return 1 ;;
+        *) args+=("$1"); shift ;;
+      esac
+    done
+    set -- "${args[@]}"
+    local want=$1
+    [[ -n $want ]] || { print -ru2 "rproj: usage: rproj --create [--layout <layout>] [--plan] [--yes] [--] <name> [path|folder name [claude name]]"; return 1 }
+    (( $# <= 3 )) || { print -ru2 "rproj: usage: rproj --create [--layout <layout>] [--plan] [--yes] [--] <name> [path|folder name [claude name]] (quote paths and names with spaces)"; return 1 }
+    _rcw_checkname "$want" || return 1
+    local claude=$3
+    [[ -z $claude || $claude == $want ]] || _rcw_checkname "$claude" || return 1
+    [[ $claude == $want ]] && claude=''
+    local -a dupe
+    dupe=(${(M)defined:#(#i)$want})
+    (( $#dupe )) && {
+      print -ru2 "rproj: '$dupe[1]' is already in $RCW_PROJECTS_FILE (rproj $dupe[1] toggles it)"
+      return 1
+    }
+
+    # which folder: see _rcw_resolve_dir; nothing is created yet
+    local r_dir r_state r_how cwd
+    _rcw_resolve_dir "$want" "$2" "" || return 1
+    cwd=$r_dir
+    _rcw_checkpath "$(_rcw_tilde $cwd)" single || return 1
+    local other
+    other=$(_rcw_pair_at "$cwd" "${claude:-$want}") &&
+      { print -ru2 "rproj: ${other%:*} already runs Claude name '${claude:-$want}' in $cwd; give this project another Claude name"; return 1 }
+
+    # validate the layout before writing anything
+    if [[ -n $layout ]]; then
+      _rcw_checklayout "$layout" || return 1
+    fi
+    _rcw_tpl_load "${layout:-$(_rcw_default_layout)}" "$want" || return 1
+    _rproj_dir_warnings "$cwd"
+    plan=("action"$'\t'"create-project" "name"$'\t'"$want" "directory"$'\t'"$cwd" "folder"$'\t'"$r_state" "found"$'\t'"$r_how" "layout"$'\t'"${layout:-$(_rcw_default_layout)}" "claude"$'\t'"${claude:-$want}")
+    local w
+    for w in $warns; do plan+=("warning"$'\t'"$w"); done
+    if (( planonly )); then _rproj_plan_print "${plan[@]}"; return 0; fi
+    _rproj_go "Create project $want?" || return 1
+    if [[ $r_state == new ]]; then
+      mkdir -p -- "$cwd" || { print -ru2 "rproj: could not create $cwd"; return 1 }
+      print -r -- "rproj: created $cwd"
+    fi
+    _rcw_append "$(printf '%-3s %s%s%s = %s' on "$want" "${claude:+ ($claude)}" "${layout:+ [$layout]}" "$(_rcw_tilde $cwd)")" || return 1
+    print -r -- "rproj: added $want ($cwd) to $RCW_PROJECTS_FILE"
+
+    # `defined` did not hold the name when the scan ran, so it could not see a
+    # session already labelled $want; a session that is never doubled
+    defined+=($want); ntabs[$want]=1
+    tabname[${want}:1]=${claude:-$want} tablabel[${want}:1]=${claude:-$want} tabcwd[${want}:1]=$cwd tabclaude[${want}:1]=${claude:-$want} tabstate[${want}:1]=on tablayout[${want}:1]=$layout
+    _rcw_scan_sessions || return 1
+    [[ -z $open_id[$want] ]] || { print -r -- "rproj: a Rex session labelled $want is already open"; return 0 }
+    local sid
+    sid=$(_rcw_open "$want") || return 1
+    print -r -- "rproj: $(_rcw_opened_msg "$want")"
+    _rcw_show $sid "$want"
+    return 0
+  fi
+
+  if [[ $1 == (-a|--add-tab) ]]; then
+    shift
+    local layout= planonly=0 yes=0
+    local -a args plan warns
+    while (( $# )); do
+      case $1 in
+        --layout) (( $# >= 2 )) || { print -ru2 "rproj: --layout needs a layout name"; return 1 }
+                  layout=$2; shift 2 ;;
+        --plan) planonly=1; shift ;;
+        -y|--yes) yes=1; shift ;;
+        --) shift; args+=("$@"); break ;;
+        -?*) print -ru2 "rproj: unknown option $1 (put -- before a name or path that starts with -)"; return 1 ;;
+        *) args+=("$1"); shift ;;
+      esac
+    done
+    set -- "${args[@]}"
+    (( $# >= 2 && $# <= 4 )) || { print -ru2 "rproj: usage: rproj --add-tab [--layout <layout>] [--plan] [--yes] [--] <project> <tab> [<path>|<folder name> [<claude name>]] (quote paths and names with spaces; the path may be left out when the project has a root)"; return 1 }
+    local proj=$1 tab=$2 claude=$4 cwd dflt eff other ln indent tline root pathw
+    local -a hit
+    _rcw_checkname "$proj" || return 1
+    _rcw_checkname "$tab" || return 1
+    [[ $tab == (on|off)(|[[:space:]]*) ]] && { print -ru2 "rproj: a tab name cannot start with the word on or off, which are a tab's state words"; return 1 }
+    [[ -z $claude ]] || _rcw_checkname "$claude" || return 1
+    [[ -z $layout ]] || _rcw_checklayout "$layout" || return 1
+    # exactly or case-insensitively, never by prefix: a prefix of a project's
+    # name is as likely to be a new project as a typo
+    hit=(${(M)defined:#(#i)$proj})
+    (( $#hit )) && proj=$hit[1]
+    if (( $#hit )) && [[ -z $multi[$proj] ]]; then
+      print -ru2 "rproj: $proj is a single-line project ($infile[$proj] $proj = ...), which has one tab; to give it tabs, edit $RCW_PROJECTS_FILE: make its line a header, 'on $proj = <dir>:', and indent a '<tab> [(<Claude name>)] = <path>' line under it for each tab (keep the old Claude name in parentheses, so its conversations keep resuming; close it first)"
+      return 1
+    fi
+    root=$projroot[$proj]
+    # which folder (see _rcw_resolve_dir; nothing is created yet): a simple name
+    # is under the project's root when it has one; no path at all is the root
+    # itself, or, for a project that does not exist yet, a folder named like it
+    local r_dir r_state r_how
+    if [[ -n $3 || -z $hit ]]; then
+      _rcw_resolve_dir "$proj" "$3" "$root" || return 1
+    elif [[ -n $root ]]; then
+      r_dir=$root r_how=project-root r_state=new
+      [[ -d $r_dir ]] && r_state=exists
+    else
+      print -ru2 "rproj: a path is needed ($proj has no root): rproj --add-tab $proj $tab <path>"
+      return 1
+    fi
+    cwd=$r_dir
+    # the path as it will be written: relative to the root, or the new group's
+    # root itself
+    if (( $#hit )); then
+      pathw=$(_rcw_tilde $cwd)
+      [[ -n $root ]] && pathw=$(_rcw_rel_in "$root" "$cwd")
+      _rcw_checkpath "$pathw" tab || return 1
+    else
+      _rcw_checkpath "$(_rcw_tilde $cwd)" root || return 1
+    fi
+    dflt="$proj $tab"
+    [[ $claude == $dflt ]] && claude=''
+    eff=${claude:-$dflt}
+    for (( i = 1; i <= ${ntabs[$proj]:-0}; i++ )); do
+      [[ ${(L)tabname[${proj}:${i}]} == ${(L)tab} ]] &&
+        { print -ru2 "rproj: $proj already has a tab '$tabname[${proj}:${i}]'"; return 1 }
+    done
+    other=$(_rcw_pair_at "$cwd" "$eff") &&
+      { print -ru2 "rproj: ${other%:*} already runs Claude name '$eff' in $cwd; give this tab another Claude name"; return 1 }
+    if [[ -n $open_dup[$proj] ]]; then
+      _rproj_dup "$proj"
+      return 1
+    fi
+    # validate the layout (the one named, else the one the tab will inherit)
+    # before writing anything
+    _rcw_tpl_load "${layout:-${projlayout[$proj]:-$(_rcw_default_layout)}}" "$proj $tab" || return 1
+    _rproj_dir_warnings "$cwd"
+    plan=("action"$'\t'"${${hit:+add-tab}:-create-project-of-tabs}" "project"$'\t'"$proj" "tab"$'\t'"$tab" "directory"$'\t'"$cwd" "folder"$'\t'"$r_state" "found"$'\t'"$r_how" "layout"$'\t'"${layout:-${projlayout[$proj]:-$(_rcw_default_layout)}}" "claude"$'\t'"$eff")
+    local w
+    for w in $warns; do plan+=("warning"$'\t'"$w"); done
+    if (( planonly )); then _rproj_plan_print "${plan[@]}"; return 0; fi
+    _rproj_go "${${hit:+Add tab $tab to $proj?}:-Create project $proj with tab $tab?}" || return 1
+    if [[ $r_state == new ]]; then
+      mkdir -p -- "$cwd" || { print -ru2 "rproj: could not create $cwd"; return 1 }
+      print -r -- "rproj: created $cwd"
+    fi
+    # the new tab is on: its line says so
+    if (( $#hit )); then
+      ln=$tabline[${proj}:${ntabs[$proj]}]
+      indent=$(sed -n "${ln}p" "$RCW_PROJECTS_FILE")
+      indent=${indent%%[! 	]*}
+      tline="${indent:-      }$(printf '%-3s' on) $tab${claude:+ ($claude)}${layout:+ [$layout]} = $pathw"
+      _rproj_addtab "$proj" "$tline" || return 1
+      print -r -- "rproj: added tab $tab to $proj ($cwd)"
+    else
+      # a new project of tabs: the folder is its root, and the tab is the root
+      _rcw_append "$(printf '%-3s %s%s = %s:\n      %-3s %s%s = .' off "$proj" "${layout:+ [$layout]}" "$(_rcw_tilde $cwd)" on "$tab" "${claude:+ ($claude)}")" || return 1
+      print -r -- "rproj: added project $proj (off) with root $cwd and tab $tab; rproj $proj opens it"
+      return 0
+    fi
+    [[ -n $open_id[$proj] ]] || return 0
+    # the project is open: build the new tab's window now, last in the session
+    _rcw_load_projects || return 1
+    local wid
+    wid=$(_rcw_new_window "${proj}:${ntabs[$proj]}" $open_id[$proj]) || { print -ru2 "rproj: added the tab to the file, but could not build its window in the open $proj session; rproj -r $proj $tab tries again"; return 1 }
+    print -r -- "rproj: built the $tab window in $proj"
+    return 0
+  fi
+
+  if [[ $1 == (-r|--reconfigure) ]]; then
+    shift
+    (( $# == 1 || $# == 2 )) || { print -ru2 "rproj: usage: rproj --reconfigure <project> [<tab>]"; return 1 }
+    local want
+    want=$(_rcw_resolve_project "$1") || return 1
+    local -a todo fill built marks keys fill_failed missing
+    local -A wof rerunof
+    local -i skipped=0 failed=0 pos
+
+    if [[ -n $open_dup[$want] ]]; then
+      _rproj_dup "$want"
+      return 1
+    fi
+    if [[ -z $open_id[$want] ]]; then
+      print -r -- "rproj: $want is not open; nothing to rebuild (it takes the template's shape whenever it opens)"
+      return 0
+    fi
+    if (( $# == 2 )); then
+      todo=($(_rcw_resolve_tab "$want" "$2")) || return 1
+    else
+      # the tabs marked on; one whose window was closed by hand is built again
+      todo=($(_rcw_on_tabs "$want"))
+    fi
+    # every layout it needs, checked before a window is closed
+    for i in $todo; do keys+=("${want}:${i}"); done
+    _rcw_templates_check $keys || return 1
+    local sid=$open_id[$want] old made wid key what rerun
+    for i in $todo; do
+      key=${want}:${i}
+      [[ -d $tabcwd[$key] ]] || { print -ru2 "rproj: the cwd of $want${multi[$want]:+ $tabname[$key]} does not exist: $tabcwd[$key]"; failed=1; continue }
+      # a single-line project's window is named after the project in messages
+      what=$tablabel[$key]; rerun="rproj -r $want"
+      if [[ -n $multi[$want] ]]; then rerun+=" $tabname[$key]"; else what=$want; fi
+      # a session that cannot be read is not one without the window: building
+      # a second would leave two
+      old=$(_rcw_template_window $sid "$key") || { failed=1; continue }
+      if [[ -n $old && $old == $caller_win ]]; then
+        print -r -- "rproj: the $what window is the window this shell is in, so it was not rebuilt; from another window of the session (or any terminal outside it) run: $rerun"
+        (( ++skipped ))
+        continue
+      fi
+      # close before building: the new claude panes' gate refuses to start a
+      # claude that the old panes are still running. The file is not touched
+      # here: the project stays `on`. Windows that are not a tab's stay.
+      if [[ -n $old ]]; then
+        rex window close $old -s $sid >/dev/null || { print -ru2 "rproj: could not close the $what window; left it as it was"; failed=1; continue }
+        print -r -- "rproj: closed the $what window"
+      else
+        print -r -- "rproj: the $want session has no window labelled $tablabel[$key]; building one"
+      fi
+      made=$(_rcw_make_window "$key" $sid) || { print -ru2 "rproj: could not build the $what window (the old one is closed); $rerun builds it again"; failed=1; continue }
+      wid=${made%% *}
+      _rcw_place_window $sid "$want" $i $wid
+      fill+=($key ${made#* })
+      wof[$key]=$wid rerunof[$key]=$rerun
+    done
+    # the windows are independent: fill them side by side. One that fails is
+    # half-built and is closed; the ones that were filled stay, so a failure
+    # costs only the tabs that failed, and says how to get each back.
+    if (( $#fill )) && ! _rcw_fill_windows $sid $fill; then
+      failed=1
+      for key in $fill_failed; do
+        rex window close $wof[$key] -s $sid >/dev/null 2>&1
+        missing+=("the ${${multi[$want]:+$tabname[$key]}:-$want} window ($rerunof[$key] builds it again)")
+        unset "wof[$key]"
+      done
+      print -ru2 "rproj: could not build ${(j:, :)missing}; the old window was already closed and the half-built one is closed too, so $want is without ${${missing[2]:+them}:-it} until then (the other tabs' windows were rebuilt and stay)"
+    fi
+    for i in $todo; do
+      key=${want}:${i}
+      [[ -n $wof[$key] ]] || continue
+      built+=($wof[$key])
+      # a tab that was off and is built because it was named is on now
+      [[ $tabstate[$key] == off ]] && marks+=("on:$tabname[$key]")
+    done
+    (( $#marks )) && { _rcw_set_tab_states "$want" $marks || return 1 }
+    (( $#built )) || return $failed
+    [[ $caller_sid == $sid ]] || rex focus $built[1] -s $sid >/dev/null
+    if [[ -z $multi[$want] ]]; then
+      print -r -- "rproj: rebuilt $want from the template"
+    elif (( $# == 2 )); then
+      print -r -- "rproj: rebuilt $want $tabname[${want}:${todo[1]}] from the template"
+    else
+      print -r -- "rproj: rebuilt $want from the template ($#built of $#todo tabs)"
+    fi
+    return $failed
+  fi
+
+  if [[ $1 == --layout ]]; then
+    shift
+    (( $# == 2 || $# == 3 )) || { print -ru2 "rproj: usage: rproj --layout <project> [<tab>] <layout>|-  (- removes the marker: the project or tab inherits again)"; return 1 }
+    local want tab= newl=$@[-1] what
+    want=$(_rcw_resolve_project "$1") || return 1
+    if (( $# == 3 )); then
+      [[ -n $multi[$want] ]] || { print -ru2 "rproj: $want is a single-line project, with no tabs to name; usage: rproj --layout $want <layout>"; return 1 }
+      i=$(_rcw_resolve_tab "$want" "$2") || return 1
+      tab=$tabname[${want}:${i}]
+    fi
+    what=$want${tab:+ $tab}
+    if [[ $newl != - ]]; then
+      _rcw_checklayout "$newl" || return 1
+      _rcw_tpl_load "$newl" "$what" || return 1
+    fi
+    _rcw_set_layout "$want" "$tab" "$newl" || return 1
+    _rcw_load_projects 2>/dev/null
+    if [[ $newl == - ]]; then
+      # what it inherits now: a tab its project's layout (or the default), the
+      # project the default; a tab with its own marker is not the project's
+      if [[ -n $tab ]]; then
+        _rcw_layout_of "${want}:${i}"
+      else
+        REPLY=${projlayout[$want]:-$(_rcw_default_layout)}
+      fi
+      print -r -- "rproj: $what takes its layout from ${tab:+its project or }the default again ($REPLY)"
+    else
+      print -r -- "rproj: $what now uses layout $newl"
+    fi
+    [[ -z $open_id[$want] ]] || print -r -- "rproj: $want is open and keeps its windows as they are; rproj -r $want${tab:+ $tab} rebuilds ${tab:-them} with the new layout"
+    return 0
+  fi
+
+  if [[ $1 == --root ]]; then
+    shift
+    (( $# == 1 || $# == 2 )) || { print -ru2 "rproj: usage: rproj --root <project> [<dir>|-]"; return 1 }
+    local want newroot rootw upd cur abs
+    local -a paths
+    want=$(_rcw_resolve_project "$1") || return 1
+    if [[ -z $multi[$want] ]]; then
+      (( $# == 1 )) && { print -r -- "$tabcwd[${want}:1]"; return 0 }
+      print -ru2 "rproj: $want is a single-line project; its cwd is its root (to move it, edit its line)"
+      return 1
+    fi
+    if (( $# == 1 )); then
+      [[ -n $projroot[$want] ]] && print -r -- "$projroot[$want]" || print -ru2 "rproj: $want has no root"
+      return 0
+    fi
+    if [[ $2 == - ]]; then
+      newroot=
+    else
+      newroot=$(_rcw_untilde "$2")
+      newroot=${newroot:a}
+      [[ -d $newroot ]] || { print -ru2 "rproj: not a directory: $2"; return 1 }
+      [[ $newroot == /?*/ ]] && newroot=${newroot%%/#}
+    fi
+    # Every tab keeps the directory it has, so its conversations keep resuming
+    # (Claude finds them by directory): a path under the new root is written
+    # relative to it, and a relative path that is not under it (the old root's,
+    # or any, when the root goes) is written out in full. Other lines stay.
+    for (( i = 1; i <= $ntabs[$want]; i++ )); do
+      cur=$tabpath[${want}:${i}] abs=$tabcwd[${want}:${i}]
+      if [[ -n $newroot && ( $abs == $newroot || $abs == ${newroot%/}/?* ) ]] || [[ $cur != /* ]]; then
+        upd=$(_rcw_rel_in "$newroot" "$abs")
+        [[ $upd == $cur ]] || paths+=("$tabname[${want}:${i}]:$upd")
+      fi
+    done
+    rootw=-
+    [[ -n $newroot ]] && rootw=$(_rcw_tilde $newroot)
+    _rcw_set_root "$want" "$rootw" $paths || return 1
+    if [[ -n $newroot ]]; then
+      print -r -- "rproj: the root of $want is now $newroot ($#paths tab paths rewritten; every tab keeps its directory)"
+    else
+      print -r -- "rproj: $want has no root now ($#paths tab paths written in full; every tab keeps its directory)"
+    fi
+    return 0
+  fi
+
+  if [[ $1 == (-n|--claude-name) ]]; then
+    shift
+    (( $# == 2 || $# == 3 )) || { print -ru2 "rproj: usage: rproj --claude-name <project> [<tab>] <claude name> (quote names with spaces; a tab is named only for a project of tabs)"; return 1 }
+    local want new=$@[-1] old n tab= key
+    want=$(_rcw_resolve_project "$1") || return 1
+    if [[ -n $multi[$want] ]]; then
+      (( $# == 3 )) || { print -ru2 "rproj: $want has tabs ($(_rcw_tabnames "$want")); usage: rproj --claude-name $want <tab> <claude name>"; return 1 }
+      i=$(_rcw_resolve_tab "$want" "$2") || return 1
+      tab=$tabname[${want}:${i}]
+    else
+      (( $# == 2 )) || { print -ru2 "rproj: $want is a single-line project, with no tabs to name; usage: rproj --claude-name $want <claude name>"; return 1 }
+      i=1
+    fi
+    key=${want}:${i}
+    _rcw_checkname "$new" || return 1
+    old=$tabclaude[$key]
+    if [[ $new == $old ]]; then
+      print -r -- "rproj: ${tab:-$want} is already \"$new\"; nothing to do"
+      return 0
+    fi
+    if [[ -n $open_dup[$want] ]]; then
+      _rproj_dup "$want"
+      return 1
+    fi
+    if [[ -n $open_id[$want] ]]; then
+      print -ru2 "rproj: $want is open; close it first (rproj $want), then rename"
+      return 1
+    fi
+    n=$(_rcw_pair_at "$tabcwd[$key]" "$new") &&
+      { print -ru2 "rproj: ${n%:*} already runs Claude name '$new' in $tabcwd[$key]"; return 1 }
+    # check first (it refuses without touching anything when a claude holds a
+    # conversation), then the file, which can fail on its lock and is the cheap
+    # one to change, then the transcripts
+    _rproj_retitle check "$tabcwd[$key]" "$old" "$new" >/dev/null || return 1
+    _rproj_setclaude "$want" ${tab:+"$tab"} "$new" || return 1
+    if ! n=$(_rproj_retitle apply "$tabcwd[$key]" "$old" "$new"); then
+      print -ru2 "rproj: $RCW_PROJECTS_FILE now says \"$new\" for $want${tab:+ $tab}, but its conversations were not (all) retitled from \"$old\", so the next opening would not resume them; to go back, run: rproj -n '$want'${tab:+ '$tab'} '$old' (it turns back the ones that were retitled and the file)"
+      return 1
+    fi
+    if [[ -n $tab ]]; then
+      print -r -- "rproj: $want $tab is now \"$new\" ($n conversations retitled)"
+    else
+      print -r -- "rproj: $want is now \"$new\" ($n conversations retitled)"
+    fi
+    return 0
+  fi
+
+  if [[ $1 == (-x|--remove) ]]; then
+    shift
+    (( $# == 1 )) || { print -ru2 "rproj: usage: rproj --remove <project>"; return 1 }
+    local want
+    want=$(_rcw_resolve_project "$1") || return 1
+    (( $#defined > 1 )) || { print -ru2 "rproj: $want is the projects file's only project; not removing it"; return 1 }
+    if [[ -n $open_dup[$want] ]]; then
+      _rproj_dup "$want"
+      return 1
+    fi
+    _rproj_remove "$want" || return 1
+    print -r -- "rproj: removed $want from $RCW_PROJECTS_FILE"
+
+    # the file is already written, so killing the session this shell sits in is safe
+    [[ -n $open_id[$want] ]] || return 0
+    rex kill $open_id[$want] >/dev/null || { print -ru2 "rproj: could not kill the $want session ($open_id[$want]), which is no project now; close it in the app or with: rex kill $open_id[$want]"; return 1 }
+    print -r -- "rproj: closed $want"
+    return 0
+  fi
+
+  # resolve every argument before toggling any of them
+  local -a wants
+  local arg want
+  for arg in "$@"; do
+    want=$(_rcw_resolve_project "$arg") || return 1
+    if [[ -n $open_dup[$want] ]]; then
+      _rproj_dup "$want"
+      return 1
+    fi
+    wants+=($want)
+  done
+  wants=(${(u)wants})   # (u): two arguments naming one project would toggle it twice
+
+  # a project can only be built with its layouts valid: check every project
+  # about to be opened before anything is opened or closed
+  local -i badlay=0
+  for want in $wants; do
+    [[ -n $open_id[$want] ]] || _rcw_check_project_layouts "$want" || badlay=1
+  done
+  (( badlay )) && return 1
+
+  # killing the session this shell sits in takes the shell with it, so save it
+  # for last — by then the rest of the batch is done
+  local -i ai=0
+  [[ -n $active_project ]] && ai=${wants[(Ie)$active_project]}
+  (( ai )) && wants=(${wants[1,ai-1]} ${wants[ai+1,-1]} $active_project)
+
+  for want in $wants; do
+    _rproj_toggle "$want" || return 1
+  done
+  # exactly one project named, and it was opened: take the app there
+  (( $#wants == 1 )) && [[ -n $opened_sid ]] && _rcw_show $opened_sid "$wants[1]"
+  return 0
+}
+
+rproj "$@"

@@ -1,0 +1,20 @@
+# One claude (Main) with a Shell under it
+#
+# A layout is a pane template: one pane per line, blank lines and whole-line #
+# comments ignored. The first comment line above is what lists show. A layout
+# file is `<name>.layout`, here in share/layouts/ or in your own layouts/
+# folder in ~/.config/rex-claude-workspace/ (a file of yours with the same name
+# wins). See share/layouts/watch-main-scratch-shell.layout for the format.
+#
+#   +---------------------------+
+#   |                           |
+#   |        <name> Main        |
+#   |         (claude)          |
+#   |                           |
+#   +---------------------------+
+#   |       <name> Shell        |
+#   +---------------------------+
+#
+# role     kind     placement
+Main       claude
+Shell      shell    below Main 30

@@ -1,0 +1,37 @@
+# Watch, Main and Scratch claudes side by side, with a Shell under Scratch
+#
+# A layout is a pane template: the panes every tab is built from, read by rproj,
+# rtab and rstart. A layout file is `<name>.layout`, here in share/layouts/ or in
+# your own layouts/ folder in ~/.config/rex-claude-workspace/ (a file of yours
+# with the same name wins). The first comment line above is what lists show.
+# One pane per line, blank lines and whole-line # comments ignored:
+#
+#   role   kind   [placement]
+#
+#   role       a one-word name; the pane is labelled "<Name> <Role>", and a
+#              claude pane's Claude session is named the same. <Name> is the
+#              tab's Claude name: the project's name, or "<project> <tab>" for
+#              a tab of a project of tabs, unless its projects-file line gives
+#              one: `on blog (My Blog) = <cwd>`
+#   kind       claude  an auto-resuming named claude (libexec/claude_create_or_resume)
+#              shell   a plain interactive shell
+#   placement  <direction> <anchor> <ratio>: split <direction> (right, left,
+#              above or below) of the pane whose role is <anchor> — a role
+#              from an earlier line — and give the NEW pane <ratio> percent
+#              (1-99) of the anchor's space.
+#
+# The first line is the tab's initial pane and has no placement. Every pane
+# starts in the tab's cwd. The default is three equal columns, the right one
+# split into Scratch over Shell:
+#
+#   +-----------+-----------+-----------+
+#   |           |           |  Scratch  |
+#   |   Watch   |   Main    +-----------+
+#   |           |           |   Shell   |
+#   +-----------+-----------+-----------+
+#
+# role     kind     placement
+Watch      claude
+Main       claude   right Watch 67
+Scratch    claude   right Main 50
+Shell      shell    below Scratch 50

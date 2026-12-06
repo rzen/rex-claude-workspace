@@ -1,0 +1,71 @@
+#!/bin/zsh
+# rstart: open every project the projects file marks `on` that is not open yet. A
+# project is open when a Rex session labelled with its name exists; opening it
+# creates that session with the template window (see share/layouts/ and
+# `rproj --layouts`: the tab's layout, else its project's, else the default) of each of
+# its tabs that is on (a tab marked off in the projects file is not built; a
+# project with none on is skipped, with how to fix it) built in it, and moves it before the first open project that follows it in
+# the file, so open sessions stay in file order. Projects are opened in file
+# order. A project that is already open is left alone, and so is any session
+# that is not a project in the file. A project whose cwd does not exist is
+# skipped with a message, and so is one whose label is carried by two sessions
+# (it cannot say which is the project); neither stops the rest. No arguments.
+# Rex itself restores sessions, their windows and panes after a server restart,
+# and re-resumes the Claude Code panes, so normally the sessions already exist
+# and rstart finds nothing to do. It builds the ones that are gone (for
+# instance after rstop). When nothing is marked on it says so.
+# When exactly one project was opened it is shown in the Rex app, via the
+# client action session.select, which the app performs only with Remote Control
+# switched on (Settings > General, off by default). When that is off, or no
+# single app is connected, rstart says so and carries on: the session exists
+# either way, and picking it in the app's sidebar does the same.
+# rstart can run in any terminal, inside or outside Rex. --version prints the
+# version.
+#
+# Settings come from ${XDG_CONFIG_HOME:-$HOME/.config}/rex-claude-workspace/config
+# (see examples/config); an environment variable already set wins over it.
+
+_rcw_root=${0:A:h:h}
+_rcw_prog=rstart
+. $_rcw_root/libexec/lib/rcw.zsh
+
+[[ $1 == (-V|--version) && $# == 1 ]] && { rcw_version $_rcw_root; exit 0 }
+(( $# == 0 )) || { print -ru2 "usage: rstart [--version]"; exit 2 }
+_rcw_need || exit 1
+
+local -a defined open_order opened
+local -A infile multi ntabs tabname tablabel tabcwd tabclaude tabline tabstate projroot projlayout tablayout tabpath open_id open_dup
+local t sid miss
+local -i on=0 failed=0
+
+# read and validate everything before creating anything
+_rcw_load_projects || exit 1
+
+for t in $defined; do
+  [[ $infile[$t] == on ]] || continue
+  (( ++on ))
+  _rcw_scan_sessions || exit 1
+  if [[ -n $open_dup[$t] ]]; then
+    print -ru2 "rstart: skipping $t: $open_dup[$t] Rex sessions are labelled '$t'; rename or kill all but one"
+    failed=1
+  elif [[ -n $open_id[$t] ]]; then
+    print -r -- "rstart: $t is already open"
+  elif ! _rcw_check_on_tab "$t"; then
+    failed=1
+  elif ! _rcw_check_project_layouts "$t"; then
+    print -ru2 "rstart: skipping $t"
+    failed=1
+  elif miss=$(_rcw_missing_cwd "$t"); (( $? )); then
+    print -ru2 "rstart: skipping $t: its cwd does not exist: $miss"
+    failed=1
+  elif sid=$(_rcw_open "$t"); then
+    print -r -- "rstart: $(_rcw_opened_msg "$t")"
+    opened+=($t $sid)
+  else
+    failed=1
+  fi
+done
+
+(( on )) || print -r -- "rstart: no project is marked on in $RCW_PROJECTS_FILE"
+(( $#opened == 2 )) && _rcw_show $opened[2] "$opened[1]"
+exit $failed

@@ -1,0 +1,58 @@
+#!/bin/zsh
+# rstop: end every project — kill the Rex session of each project the projects file
+# defines (on or off) that is open, which closes every window and pane in it,
+# the user's extra windows included, and ends every claude running there. Named
+# claude panes come back on the next rstart; a turn in flight at the kill is
+# lost, so let panes go idle first. The projects file keeps its on/off state, so
+# rstart rebuilds the same set, tabs included: stopping never changes a tab's mark. Nothing else is touched: a session whose label
+# is not a project in the file is not ours and is left running, and so is the
+# Rex server; a project whose label is carried by two sessions is skipped with
+# a message. Rex has one server and no stray servers, so there is nothing to
+# sweep.
+# If this shell sits in one of those sessions that one is killed last, since it
+# takes the shell with it (it is killed along with its pane): there is nothing
+# after that kill to clean up, so rstop says so first. From any terminal
+# outside the sessions it just ends them and returns.
+#
+# --version prints the version.
+#
+# Settings come from ${XDG_CONFIG_HOME:-$HOME/.config}/rex-claude-workspace/config
+# (see examples/config); an environment variable already set wins over it.
+
+_rcw_root=${0:A:h:h}
+_rcw_prog=rstop
+. $_rcw_root/libexec/lib/rcw.zsh
+
+[[ $1 == (-V|--version) && $# == 1 ]] && { rcw_version $_rcw_root; exit 0 }
+(( $# == 0 )) || { print -ru2 "usage: rstop [--version]"; exit 2 }
+_rcw_need || exit 1
+
+local -a defined open_order caller kill_list
+local -A infile multi ntabs tabname tablabel tabcwd tabclaude tabline tabstate projroot projlayout tablayout tabpath open_id open_dup
+local t active
+local -i failed=0
+
+_rcw_load_projects || exit 1
+_rcw_scan_sessions || exit 1
+
+caller=($(_rcw_caller))
+[[ -n $caller[1] ]] && active=${(k)open_id[(re)$caller[1]]}
+
+for t in $defined; do
+  if [[ -n $open_dup[$t] ]]; then
+    print -ru2 "rstop: skipping $t: $open_dup[$t] Rex sessions are labelled '$t'; rename or kill all but one"
+    failed=1
+  elif [[ -n $open_id[$t] && $t != $active ]]; then
+    kill_list+=($t)
+  fi
+done
+[[ -n $active && -z $open_dup[$active] ]] && kill_list+=($active)
+
+(( $#kill_list )) || { print -r -- "rstop: no project is open"; exit $failed }
+
+for t in $kill_list; do
+  [[ $t == $active ]] && print -r -- "rstop: killing $t (this shell goes with it)"
+  rex kill $open_id[$t] >/dev/null || { print -ru2 "rstop: could not kill $t"; failed=1; continue }
+  print -r -- "rstop: killed $t"
+done
+exit $failed

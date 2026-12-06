@@ -1,0 +1,233 @@
+#!/bin/zsh
+# rtab [-p <project>] [-f] <tab>...|-l|--list [-p <project>]|--version|--help:
+# turn single tabs of a project of tabs on and off. A project is still opened
+# and closed as a whole (rproj), but each of its tabs has its own state in the
+# projects file, `on|off <tab> = <cwd>`, and a project reopens with the tabs it
+# last had; rtab is the command that changes them one at a time, for the
+# project whose tabs have grown more than the machine wants running (every tab
+# starts claudes, about 250 MB each, see docs/session-per-project.md).
+# Each <tab> is toggled: an on tab is turned off, an off tab is turned on.
+# The project is the one whose Rex session this shell sits in (`rex whoami`
+# reads $REX_BLOCK), or the one named with -p, which is required from a
+# terminal outside a project's session. Projects and tabs resolve as in rproj:
+# exactly, else without regard to case, else by unique prefix; every name is
+# resolved, and the whole request checked, before anything is changed, so one
+# typo does not leave half of it done. A single-line project has one tab that is
+# always on; rtab refuses it, saying so.
+# The file is the truth about tab state: only an explicit toggle (this command,
+# which the Toggle Tab palette action runs) changes a mark, and closing a tab
+# with Rex's own close button does not, so that tab comes back the next time the
+# project is opened or rebuilt. Open project (a session labelled with its name
+# exists): turning a tab on builds its window from the pane template at its file
+# position among the windows the session has (the tabs before it come first,
+# your own windows after) and marks it on, unless its window already exists, in
+# which case it is only marked; turning a tab off closes its window and marks it
+# off (a window that is already gone is only marked). Refused: turning off the
+# last tab that is marked on ("close the project instead: rproj <project>"),
+# and turning off the window this shell is in, since closing it would end the
+# shell: -f does it anyway, last. Windows that are not a tab's are never touched.
+# Closed project: only the marks change, so the next opening builds those tabs
+# (the last tab that is on cannot be turned off).
+# With --list (-l), prints the project's tabs and their state, from the file;
+# it writes nothing.
+# The verdict lines are "rtab: opened <project> <tab>" and "rtab: closed
+# <project> <tab>" for an open project, "rtab: marked <project> <tab> on|off
+# (...)" for a closed one; the Lua action project_tab_toggle reads them.
+# --version prints the version.
+#
+# Settings come from ${XDG_CONFIG_HOME:-$HOME/.config}/rex-claude-workspace/config
+# (see examples/config); an environment variable already set wins over it.
+
+_rcw_root=${0:A:h:h}
+_rcw_prog=rtab
+. $_rcw_root/libexec/lib/rcw.zsh
+
+_rtab_usage() {
+  cat <<EOF
+usage: rtab [-p <project>] [-f] <tab>...      toggle tabs (on to off, off to on) of a project of tabs
+       rtab -l|--list [-p <project>]         list the project's tabs and their state
+       rtab -V|--version
+       rtab -h|--help
+
+project   the one whose session this shell is in, else -p <project> (exact, case-insensitive or unique prefix)
+tabs      resolved the same way; an open project's window is built or closed, a closed project's marks change
+refused   turning off the last open tab (close the project: rproj <project>); turning off the window this shell
+          is in, unless -f (then it is done last)
+file      $RCW_PROJECTS_FILE  (RCW_PROJECTS_FILE overrides)
+EOF
+}
+
+rtab() {
+  setopt extended_glob
+
+  local project= force=0 list=0
+  local -a tabs
+  while (( $# )); do
+    case $1 in
+      -h|--help) _rtab_usage; return 0 ;;
+      -V|--version) rcw_version $_rcw_root; return 0 ;;
+      -p|--project) (( $# >= 2 )) || { print -ru2 "rtab: $1 needs a project"; return 2 }
+                    project=$2; shift 2 ;;
+      -f|--force) force=1; shift ;;
+      -l|--list) list=1; shift ;;
+      --) shift; tabs+=("$@"); break ;;
+      -*) print -ru2 "rtab: unknown option $1 (rtab -h)"; return 2 ;;
+      *) tabs+=("$1"); shift ;;
+    esac
+  done
+  if (( list )); then
+    (( $#tabs )) && { print -ru2 "rtab: usage: rtab --list [-p <project>]"; return 2 }
+  else
+    (( $#tabs )) || { print -ru2 "rtab: usage: rtab [-p <project>] [-f] <tab>... (rtab -l lists a project's tabs)"; return 2 }
+  fi
+
+  _rcw_need || return 1
+
+  local -a defined caller open_order
+  local -A infile multi ntabs tabname tablabel tabcwd tabclaude tabline tabstate projroot projlayout tablayout tabpath open_id open_dup
+  _rcw_load_projects || return 1
+  (( $#defined )) || { print -ru2 "rtab: no projects defined in $RCW_PROJECTS_FILE"; return 1 }
+  _rcw_scan_sessions || return 1
+  caller=($(_rcw_caller))
+  local caller_sid=$caller[1] caller_win=$caller[2]
+
+  # the project
+  local want
+  if [[ -n $project ]]; then
+    want=$(_rcw_resolve_project "$project") || return 1
+  else
+    [[ -n $caller_sid ]] || { print -ru2 "rtab: this shell is not in a project's Rex session; name the project: rtab -p <project> ..."; return 1 }
+    want=${(k)open_id[(re)$caller_sid]}
+    [[ -n $want ]] || { print -ru2 "rtab: the Rex session this shell is in is not a project of $RCW_PROJECTS_FILE; name the project: rtab -p <project> ..."; return 1 }
+  fi
+  if [[ -z $multi[$want] ]]; then
+    print -ru2 "rtab: $want is a single-line project, which has one tab that is always on; to give it tabs, edit its line into a header (see rproj -a, and docs/projects-file.md)"
+    return 1
+  fi
+  if [[ -n $open_dup[$want] ]]; then
+    print -ru2 "rtab: $open_dup[$want] Rex sessions are labelled '$want'; rename or kill all but one, then try again"
+    return 1
+  fi
+  local sid=$open_id[$want]
+
+  local -i i n
+  local k
+
+  if (( list )); then
+    local -a ons
+    ons=($(_rcw_on_tabs $want))
+    print -r -- "$want ($([[ -n $sid ]] && print open || print closed), $(_rcw_tabs_phrase $want $#ons))"
+    for (( i = 1; i <= $ntabs[$want]; i++ )); do
+      k=${want}:${i}
+      printf '  %-3s %s  %s\n' "$tabstate[$k]" "$tabname[$k]" "$tabcwd[$k]"
+    done
+    return 0
+  fi
+
+  # resolve every tab before changing anything; naming a tab twice toggles it once
+  local -a nums turn_on turn_off
+  for k in "${tabs[@]}"; do
+    n=$(_rcw_resolve_tab "$want" "$k") || return 1
+    nums+=($n)
+  done
+  nums=(${(nu)nums})
+  local -a onl
+  local -i left
+  onl=($(_rcw_on_tabs $want))
+  left=$#onl
+  for n in $nums; do
+    if [[ $tabstate[${want}:${n}] == off ]]; then turn_on+=($n); (( ++left )); else turn_off+=($n); (( --left )); fi
+  done
+  if (( left < 1 )); then
+    if [[ -n $sid ]]; then
+      print -ru2 "rtab: $want would be left with no tab open; close the project instead: rproj $want"
+    else
+      print -ru2 "rtab: $want would be left with no tab on; turn another tab on first (or leave it as it is)"
+    fi
+    return 1
+  fi
+
+  # closed project: only the marks
+  local -a marks
+  if [[ -z $sid ]]; then
+    for n in $turn_on; do marks+=("on:$tabname[${want}:${n}]"); done
+    for n in $turn_off; do marks+=("off:$tabname[${want}:${n}]"); done
+    _rcw_set_tab_states "$want" $marks || return 1
+    for n in $turn_on; do print -r -- "rtab: marked $want $tabname[${want}:${n}] on ($want is closed; the tab opens with it)"; done
+    for n in $turn_off; do print -r -- "rtab: marked $want $tabname[${want}:${n}] off ($want is closed; the tab stays closed when it opens)"; done
+    return 0
+  fi
+
+  # open project: windows. First check everything that can be checked.
+  local -a fill built keys
+  local -A winid
+  local own=
+  local -A haswin
+  for n in $turn_on; do haswin[$n]=$(_rcw_template_window $sid "${want}:${n}"); done
+  # a tab marked off whose window exists (opened by hand) is only marked on
+  local -a build
+  for n in $turn_on; do [[ -n $haswin[$n] ]] || build+=($n); done
+  for n in $build; do keys+=("${want}:${n}"); done
+  (( $#keys )) && { _rcw_templates_check $keys || return 1 }
+  for n in $build; do
+    [[ -d $tabcwd[${want}:${n}] ]] || { print -ru2 "rtab: the cwd of $want $tabname[${want}:${n}] does not exist: $tabcwd[${want}:${n}]"; return 1 }
+  done
+  for n in $turn_off; do
+    winid[$n]=$(_rcw_template_window $sid "${want}:${n}")
+    if [[ -n $winid[$n] && $winid[$n] == $caller_win && $caller_sid == $sid ]]; then
+      if (( force )); then
+        own=$n
+      else
+        print -ru2 "rtab: the $tabname[${want}:${n}] window is the window this shell is in; closing it would end this shell. Run rtab from another window or from outside Rex, or add -f to close it anyway"
+        return 1
+      fi
+    fi
+  done
+
+  local made wid
+  # turning on first, so the project never has fewer tabs open than it ends with
+  for n in $build; do
+    k=${want}:${n}
+    made=$(_rcw_make_window "$k" $sid) || { print -ru2 "rtab: could not build $want $tabname[$k]"; (( $#built )) && for wid in $built; do rex window close $wid -s $sid >/dev/null 2>&1; done; return 1 }
+    wid=${made%% *}
+    _rcw_place_window $sid "$want" $n $wid
+    fill+=($k ${made#* })
+    built+=($wid)
+  done
+  if (( $#fill )) && ! _rcw_fill_windows $sid $fill; then
+    for wid in $built; do rex window close $wid -s $sid >/dev/null 2>&1; done
+    print -ru2 "rtab: could not build $want; the windows just built were closed"
+    return 1
+  fi
+  for n in $turn_on; do marks+=("on:$tabname[${want}:${n}]"); done
+  local -i failed=0
+  local -a closed
+  # the tabs turned off, the one this shell is in last
+  for n in $turn_off; do
+    [[ $n == $own ]] && continue
+    if [[ -n $winid[$n] ]] && ! rex window close $winid[$n] -s $sid >/dev/null; then
+      print -ru2 "rtab: could not close the $tabname[${want}:${n}] window"
+      failed=1
+      continue
+    fi
+    marks+=("off:$tabname[${want}:${n}]")
+    closed+=($n)
+  done
+  [[ -n $own ]] && marks+=("off:$tabname[${want}:${own}]")
+  (( $#marks )) && { _rcw_set_tab_states "$want" $marks || failed=1 }
+  for n in $turn_on; do print -r -- "rtab: opened $want $tabname[${want}:${n}]"; done
+  for n in $closed; do print -r -- "rtab: closed $want $tabname[${want}:${n}]"; done
+  if [[ -n $own ]]; then
+    # the file is written; closing this shell's own window ends this shell
+    print -r -- "rtab: closed $want $tabname[${want}:${own}] (this shell goes with it)"
+    if ! rex window close $winid[$own] -s $sid >/dev/null; then
+      # the window stays, so the mark goes back on
+      _rcw_set_tab_states "$want" "on:$tabname[${want}:${own}]"
+      print -ru2 "rtab: could not close the $tabname[${want}:${own}] window; it stays, marked on"
+      failed=1
+    fi
+  fi
+  return $failed
+}
+
+rtab "$@"

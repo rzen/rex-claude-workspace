@@ -1,0 +1,27 @@
+# Example projects file: copy it to
+# ${XDG_CONFIG_HOME:-$HOME/.config}/rex-claude-workspace/projects and edit.
+# One project per line: `on|off <name> [(<Claude name>)] [<layout>] = <cwd>`. A
+# project is a Rex session; on and off say whether `rstart` opens it.
+on  notes = ~/notes
+off scratch = ~/code/scratch
+# the Claude name in parentheses keeps conversations created under another name
+on  blog (My Blog) = ~/code/blog
+# the layout in brackets picks the pane layout (see `rproj --layouts`)
+on  journal [main-shell] = ~/journal
+
+# A project of several tabs: a header, then one indented line per tab. Each tab
+# has its own directory, window and Claude conversations (a tab's Claude name
+# defaults to "<project> <tab>"; parentheses override it). The project is
+# opened and closed as a whole, but it remembers which of its tabs were open:
+# each tab says `on` or `off` (no word means on), `rproj Acme` builds only the
+# tabs that are on, and `rtab` turns one on or off (it adds the word for you).
+# The header can carry a root directory and a layout, `on Acme [layout] = <root>:`.
+# With a root a tab's path is `.` (the root itself), a path under it, or a full or
+# ~ path; without one every path is full or starts with ~. A tab's own [layout]
+# beats its project's, which beats the default (RCW_LAYOUT).
+# Comments and blank lines may sit anywhere.
+on  Acme [watch-main-scratch-shell] = ~/code/acme:
+      on  Home = .
+      on  App = acme-app
+      off Docs (Acme Manual) [main-shell] = docs
+      Website (acme.example) = ~/code/acme-site
